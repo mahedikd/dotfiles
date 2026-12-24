@@ -220,22 +220,44 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 [ -s "$BUN_INSTALL/_bun" ] && source "$BUN_INSTALL/_bun"
 
 # NVMe/Disk TBW stats
-nvme_stats() {
-  if [ "$(uname)" = "Darwin" ]; then
-    sudo smartctl -a /dev/disk0 | grep -i "Data Units Written"
-  elif [ "$(uname)" = "Linux" ]; then
-    local drive
-    drive=$(lsblk -dno NAME | grep -m1 nvme)
-    if [ -n "$drive" ]; then
-      sudo smartctl -a "/dev/$drive" | grep -i "Data Units Written"
-    else
-      echo "Error: No NVMe drive found via lsblk." >&2
+ssd_stats() {
+  local drive drives
+
+  case "$(uname)" in
+    Darwin)
+      drives="/dev/disk0"
+      ;;
+    Linux)
+      drives=$(lsblk -dnpo NAME,ROTA,TYPE |
+        awk '$2 == 0 && $3 == "disk" && $1 ~ /^\/dev\/(nvme|sd)/ {print $1}')
+      ;;
+    *)
+      echo "Error: Unsupported OS." >&2
       return 1
-    fi
-  else
-    echo "Error: Unsupported OS." >&2
+      ;;
+  esac
+
+  if [ -z "$drives" ]; then
+    echo "Error: No SSD found." >&2
     return 1
   fi
+
+  while IFS= read -r drive; do
+    echo "=== $drive ==="
+    sudo smartctl -a "$drive" | awk '
+      /Data Units Written:/ {
+        print
+        found = 1
+      }
+      /Total_LBAs_Written/ {
+        printf "Data Units Written: %s [%.2f TB]\n", $NF, $NF * 512 / 1e12
+        found = 1
+      }
+      END {
+        if (!found) print "Write statistics unavailable."
+      }
+    '
+  done <<< "$drives"
 }
 
 # Firmware updates via fwupdmgr
