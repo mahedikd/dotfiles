@@ -221,40 +221,36 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 
 # NVMe/Disk TBW stats
 ssd_stats() {
-  local drive drives
+  local drives drive
 
-  case "$(uname)" in
-    Darwin)
-      drives="/dev/disk0"
-      ;;
-    Linux)
-      drives=$(lsblk -dnpo NAME,ROTA,TYPE |
-        awk '$2 == 0 && $3 == "disk" && $1 ~ /^\/dev\/(nvme|sd)/ {print $1}')
-      ;;
-    *)
-      echo "Error: Unsupported OS." >&2
-      return 1
-      ;;
+  case $(uname) in
+    Darwin) drives="/dev/disk0" ;;
+    Linux) drives=$(lsblk -dnpo NAME,ROTA,TYPE | awk '!$2 && $3=="disk" && $1~/^\/dev\/(sd|nvme)/ {print $1}') ;;
+    *) echo "Unsupported OS"; return 1 ;;
   esac
 
-  if [ -z "$drives" ]; then
-    echo "Error: No SSD found." >&2
-    return 1
-  fi
+  [ -n "$drives" ] || { echo "No SSD found"; return 1; }
+  sudo -v || return 1
 
-  while IFS= read -r drive; do
+  while read -r drive; do
     echo "=== $drive ==="
-    sudo smartctl -a "$drive" | awk '
-      /Data Units Written:/ {
-        print
-        found = 1
-      }
+    sudo smartctl -x "$drive" | awk -F ':[[:space:]]+' '
+      function row(k,v) { printf "%-28s %s\n", k ":", v }
+      /^Available Spare|^Data Units Written:/ {row($1,$2)}
       /Total_LBAs_Written/ {
-        printf "Data Units Written: %s [%.2f TB]\n", $NF, $NF * 512 / 1e12
-        found = 1
+        split($0,a,/[[:space:]]+/)
+        row("Data Units Written",sprintf("%.2f TB",a[length(a)]*512/1e12))
+      }
+      /^Percentage Used:/ {used=$2+0; found=1}
+      /Percentage Used Endurance Indicator/ {
+        split($0,a,/[[:space:]]+/)
+        if (a[4]~/^[0-9]+$/) {used=a[4]; found=1}
       }
       END {
-        if (!found) print "Write statistics unavailable."
+        if (found) {
+          row("Percentage Used",used "%")
+          row("Life Remaining",(used<100 ? 100-used : 0) "%")
+        }
       }
     '
   done <<< "$drives"
@@ -287,4 +283,3 @@ battery_cycle() {
     printf "%s: %s cycles\n" "${bat##*/}" "$(<"$bat/cycle_count")"
   done
 }
-
